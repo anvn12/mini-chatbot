@@ -1,151 +1,135 @@
 # Implementation Plan — OptiBot Mini-Clone (8-Hour Take-Home)
 
-Based on `OptiSigns_-_Fullstack_Intern_Take-Home_Test.pdf`, this plan breaks the build into focused phases aligned to the 70-point pass bar (+5 bonus) within the ~8-hour timebox.
+Based on `OptiSigns_-_Fullstack_Intern_Take-Home_Test.pdf`, this plan tracks our locked-in tech stack, minimal 4-module architecture, and execution checklist for the 70-point pass bar (+5 bonus).
 
 ---
 
-## 1. Grading Breakdown & Strategy
+## 1. Grading Breakdown & Current Progress
 
-| Area | Weight | Strategy to Maximize Score |
-| :--- | :---: | :--- |
-| Scrape & clean quality | 25 pts | Fetch all English articles (~399) via `https://optisignshelp.zendesk.com/api/v2/help_center/en-us/articles.json` (`per_page=30`, following `next_page` to `None`), strip nav/ads/script clutter with BeautifulSoup, convert to clean Markdown preserving headings, code blocks, and relative links, and prepend canonical `Article URL:` metadata. |
-| API-based vector-store upload | 20 pts | Programmatically create/reuse a remote Vector Store / File Search Store, upload `.md` files with explicit chunking config, log exact file + chunk counts, and verify `"How do I add a YouTube video?"` in the playground UI with citations. |
-| Daily job deployment & logs | 15 pts | Wrap scrape → delta-detect → upload into `main.py`, containerize with `Dockerfile`, run daily on a cloud platform (e.g., Render Cron Job, Railway Cron, Fly.io, or DigitalOcean), and publish a viewable link to job logs/artifacts showing `added`, `updated`, `skipped` counts. |
-| Code clarity + README (≤ 1 page) | 10 pts | Clean modular Python package, `.env.sample` (zero hardcoded secrets), cryptic GitHub repo name (no `"optisigns"`), concise ≤ 1-page README with setup, local/Docker run commands, chunking rationale, logs link, and assistant screenshot. |
-| Bonus tests | +5 pts | Fast `pytest` suite covering scraper pagination, HTML→Markdown conversion (headings, code blocks, relative links, noise removal), SHA-256 delta detection (`added`/`updated`/`skipped`), and mocked vector-store sync. |
-
----
-
-## 2. Key Architectural Decisions
-
-### A. AI Platform
-1. Google Gemini (`google-genai` + File Search Stores)
-   - Uses `client.file_search_stores` to create a managed vector store and `upload_to_file_search_store` with explicit `chunking_config` (`max_tokens_per_chunk`, `max_overlap_tokens`) and `custom_metadata`.
-   - Attach the File Search Store directly inside Google AI Studio for the sanity-check screenshot.
-
-### B. Stateless Delta Detection (Crucial for Cloud Cron Jobs)
-Cloud cron containers start with a fresh filesystem each day, so relying only on a local JSON state file breaks delta detection in production.
-
-Recommended pattern (zero external DB required): store each article's identity and content fingerprint (`article_id` + `sha256` hash of normalized Markdown + `updated_at`) directly on the remote store object (via `custom_metadata` in Gemini or file `attributes` / structured filename `<id>__<hash8>__<slug>.md` in OpenAI), with an optional local `.state/manifest.json` cache for local runs.
-
-On every run of `main.py`:
-1. Fetch remote store inventory → map `{article_id: (remote_file_id, stored_hash)}`.
-2. Scrape raw articles in memory → normalize to Markdown → compute `sha256(markdown)`.
-3. Compare:
-   - New (`added`): `article_id` not in remote map → upload to store.
-   - Modified (`updated`): `article_id` exists but `sha256` differs → delete old remote file, upload new version.
-   - Unchanged (`skipped`): `article_id` exists and `sha256` matches → skip upload.
-4. Log summary: `added=X, updated=Y, skipped=Z`, plus total files and estimated/reported chunk counts.
-
-### C. Daily Hosting & Public Log Visibility
-- Render Cron Job or Railway Cron Service (deploys directly from Dockerfile, runs daily on cron `0 2 * * *`).
-- Because some cloud dashboards keep logs behind login, also consider publishing the last run log / JSON summary artifact (e.g., via a lightweight public status endpoint, GitHub Actions workflow run log / artifact if mirrored, or a public log URL from your chosen host) so reviewers can inspect the logs without hitting an auth wall.
+| Area | Weight | Status | Approach |
+| :--- | :---: | :---: | :--- |
+| Scrape & clean quality | 25 pts | Done | Scrape all ~399 English articles via `https://optisignshelp.zendesk.com/api/v2/help_center/en-us/articles.json` (`per_page=30`), clean HTML, convert to Markdown with 4-line header (`# Title`, `Article ID`, `Article URL`, `Last Updated`), SHA-256 hash, and `<slug>.md`. |
+| API-based vector-store upload | 20 pts | Next | Upload `.md` files programmatically via `google-genai` File Search Stores with server-side chunking (`500/50`), log embedded files & chunks, and verify `"How do I add a YouTube video?"` in Google AI Studio. |
+| Daily job deployment & logs | 15 pts | Pending | Run `main.py` inside Docker (`docker run -e API_KEY=...`), schedule daily via GitHub Actions on a public repo so logs are publicly viewable with `added`, `updated`, `skipped` counts. |
+| Code clarity + README (≤ 1 page) | 10 pts | Pending | 4 small modules (~60–90 lines each), `.env.sample` (zero secrets), cryptic GitHub repo name (no `"optisigns"`), concise ≤ 1-page `README.md`. |
+| Bonus tests | +5 pts | In progress | `pytest` suite covering scraper (done), normalizer (done), and mocked delta sync (`tests/test_sync.py` pending). |
 
 ---
 
-## 3. Target Repository Layout
+## 2. Locked-In Tech Stack
+
+- Scraping & normalization: `requests`, `beautifulsoup4`, `markdownify` (pure Python, `pip` + `.venv` + `requirements.txt`).
+- AI platform & managed vector store: Google Gemini (`google-genai` File Search Stores + Google AI Studio UI).
+- Delta state persistence: Stateless remote metadata (`custom_metadata` with `article_id` and `content_hash` stored directly on each document in the File Search Store — zero external DB or state files).
+- Chunking strategy: Native server-side chunking via Gemini `ChunkingConfig(white_space_config=WhiteSpaceConfig(max_tokens_per_chunk=500, max_overlap_tokens=50))` — no LangChain or LlamaIndex. Chunk counts logged via a 3-line deterministic char-based estimator (`~4 chars/token`).
+- Container runtime: `Dockerfile` on `python:3.12-slim` (guaranteed prebuilt wheels) with `ENTRYPOINT ["python", "main.py"]`.
+- Daily scheduler & public logs: GitHub Actions (`.github/workflows/daily-sync.yml`, `schedule: cron` + `workflow_dispatch`), building and running `Dockerfile` with `API_KEY` from repository secrets.
+
+---
+
+## 3. Minimal Architecture (4 Modules Total)
+
+No separate `config.py`, `chunker.py`, or multi-provider adapter layer — every module owns one clear job.
 
 > Important: Name the GitHub repository something cryptic (e.g., `kb-delta-sync` or `help-vector-pipeline`) — **do NOT include `"optisigns"`** in the repository name.
 
 ```text
-mini-chatbot/
-├── main.py                  # CLI entrypoint: scrape -> normalize -> delta detect -> upload -> exit 0
+<cryptic-repo-name>/
+├── main.py                              # [PENDING ~50 lines] Env -> scrape -> normalize -> delta sync -> log -> exit 0
 ├── src/
-│   ├── config.py            # Env var loading (supports API_KEY + provider-specific vars)
-│   ├── scraper.py           # Minimal API scraper (Scraper, RawArticle, in-memory, per_page=30)
-│   ├── normalizer.py        # HTML cleanup (BeautifulSoup), Markdown conversion, save <slug>.md
-│   ├── chunker.py           # Chunk sizing/counting utility for transparent chunk logging
-│   └── vector_store.py      # Provider adapter (list remote docs, upload, delete, poll)
+│   ├── scraper.py                       # [DONE     81 lines] Scraper + RawArticle (in-memory, per_page=30, all pages)
+│   ├── normalizer.py                    # [DONE     89 lines] slugify, html_to_markdown, normalize_article, save_articles
+│   └── vector_store.py                  # [PENDING ~65 lines] Gemini File Search Store client (get_or_create, list, upload, delete)
 ├── tests/
-│   ├── test_scraper.py      # Pagination via next_page, per_page param, draft/empty filtering
-│   ├── test_normalizer.py   # Headings, code blocks, relative links, nav/ad stripping
-│   └── test_sync.py         # Delta detection (added/updated/skipped) with mocked API
-├── docs/
-│   └── assistant_screenshot.png
-├── Dockerfile               # Entrypoint runs `python main.py` once and exits 0
+│   ├── test_scraper.py                  # [DONE] Pagination, per_page param, draft/empty filtering
+│   ├── test_normalizer.py               # [DONE] Noise stripping, headings/links/code, 4-line header, hash, collisions
+│   └── test_sync.py                     # [PENDING ~45 lines] Mocked delta sync (added, updated + delete, skipped)
+├── .github/workflows/daily-sync.yml     # [PENDING ~25 lines] Daily cron + manual trigger running Dockerfile
+├── docs/assistant_screenshot.png        # [PENDING] Google AI Studio screenshot answering YouTube question
+├── Dockerfile                           # [PENDING ~12 lines] python:3.12-slim, ENTRYPOINT ["python", "main.py"]
 ├── requirements.txt
-├── .env.sample              # Template with no real keys
+├── .env.sample
 ├── .gitignore
-└── README.md                # Concise (≤ 1 page)
+└── README.md                            # Concise (≤ 1 page)
+```
+
+### End-to-End Runtime Flow
+
+```text
+main.py (Docker ENTRYPOINT)
+  ├─► Scraper().fetch_articles()             [in-memory RawArticle list]
+  ├─► normalize_article() + save_articles()  [clean Markdown + SHA-256 hash + data/articles/<slug>.md]
+  ├─► VectorStore.list_docs()                [remote {article_id: RemoteDoc(name, article_id, content_hash)}]
+  └─► Delta sync loop                        [added -> upload | updated -> delete+upload | skipped -> noop]
+        └─► Log: added=X updated=Y skipped=Z | files_uploaded=N chunks_embedded=M -> exit 0
 ```
 
 ---
 
-## 4. 8-Hour Timeboxed Execution Plan
+## 4. Concrete Module Design (Phases 2–4)
 
-### Phase 1: Scraper & Markdown Normalizer (~1.5 hrs) — *25 pts*
-Strict separation of concerns: `src/scraper.py` only fetches raw data in memory (`RawArticle`), while `src/normalizer.py` cleans HTML, converts to Markdown, and writes `data/articles/<slug>.md`.
+### `src/vector_store.py` (~65 lines)
+- `RemoteDoc(name: str, article_id: int, content_hash: str)` (frozen dataclass).
+- `VectorStore(api_key: str, store_name: str = "kb-support-store")`:
+  - `get_or_create_store() -> str`: iterates `client.file_search_stores.list()`, reuses store matching `display_name == store_name`, or creates one.
+  - `list_docs() -> dict[int, RemoteDoc]`: iterates `client.file_search_stores.documents.list(parent=store_id)` and extracts `article_id` and `content_hash` from `doc.custom_metadata`.
+  - `upload_doc(article: NormalizedArticle, file_path: Path) -> int`: calls `client.file_search_stores.upload_to_file_search_store(...)` with `display_name=f"{article.slug}.md"`, `ChunkingConfig(max_tokens_per_chunk=500, max_overlap_tokens=50)`, and `custom_metadata` (`article_id`, `content_hash`), polls `client.operations.get(op)` until `done`, and returns estimated chunk count.
+  - `delete_doc(doc_name: str) -> None`: calls `client.file_search_stores.documents.delete(name=doc_name, config=DeleteDocumentConfig(force=True))`.
 
-- [x] **Step 1 — Scrape-only client (`src/scraper.py`, `tests/test_scraper.py`)**:
-  - `Scraper.fetch_articles(per_page=30)` paginates `https://optisignshelp.zendesk.com/api/v2/help_center/en-us/articles.json` via `next_page` until `None`, returning all non-draft, non-empty `RawArticle(id, title, html_url, updated_at, body)` items in memory (verified: 399 articles).
-- [ ] **Step 2 — Markdown normalizer (`src/normalizer.py`)**:
-  - Consume `RawArticle` inputs, strip `<nav>`, `<footer>`, `<script>`, `<style>`, ads/promo banners, and base64 images via BeautifulSoup.
-  - Convert to clean Markdown (`markdownify` with custom rules) preserving headings, fenced code blocks (` ``` `), inline code, and relative links (`/hc/...`).
-  - Prepend plain metadata header to each `<slug>.md` file so the assistant always sees the exact citation URL:
-    ```markdown
-    # <Article Title>
+### `main.py` (~50 lines)
+- Env vars (read via `os.environ`):
+  - `API_KEY` (required; falls back to `GEMINI_API_KEY`).
+  - `VECTOR_STORE_NAME` (default `"kb-support-store"`).
+  - `MAX_ARTICLES` (optional int cap).
+- Orchestrates scrape → normalize → save → remote delta sync (`added` / `updated` / `skipped`) → prints summary counts (`added`, `updated`, `skipped`, `files_uploaded`, `chunks_embedded`) → exits `0`.
 
-    Article URL: <https://support.optisigns.com/hc/en-us/articles/...>
-    Last Updated: <updated_at>
-
-    ---
-    <clean markdown body>
-    ```
-  - Compute SHA-256 `content_hash` and save `<slug>.md` to `data/articles/`.
-- [ ] **Step 3 — Verify normalizer output & tests (`tests/test_normalizer.py`)**:
-  - Inspect 3–5 generated `.md` files (including the YouTube guide) and confirm `pytest` passes.
-
-### Phase 2: Programmatic Vector Store Upload & Assistant (~2 hrs) — *20 pts*
-1. Build `src/vector_store.py` + `src/chunker.py`:
-   - Programmatically create or reuse a named Vector Store / File Search Store via API (zero manual UI upload).
-   - Configure explicit chunking (e.g., 800 tokens per chunk, 150–200 token overlap, or section-aware chunking for short/medium help articles so step-by-step guides stay intact).
-   - Compute/report total files embedded and chunks embedded in structured logs.
-2. Configure the Assistant in Google AI Studio or OpenAI Playground (Responses):
-   - Paste the exact verbatim system prompt from the PDF:
-     ```text
-     You are OptiBot, the customer-support bot for OptiSigns.com.
-     • Tone: helpful, factual, concise.
-     • Only answer using the uploaded docs.
-     • Max 5 bullet points; else link to the doc.
-     • Cite up to 3 "Article URL:" lines per reply.
-     ```
-   - Attach your API-populated store.
-3. Run sanity check: ask `"How do I add a YouTube video?"`, verify ≤ 5 concise bullets and accurate `Article URL:` citations, and save the screenshot to `docs/assistant_screenshot.png`.
-
-### Phase 3: Delta Sync Pipeline & Dockerization (~1.5 hrs) — *15 pts*
-1. Build `main.py` orchestrating:
-   - Re-scrape raw articles → normalize → compute `sha256` content hash.
-   - Compare against remote store state → upload only `added` and `updated` articles (deleting stale versions of updated articles), skip unchanged.
-   - Emit clean structured log summary: `Run complete: added=X updated=Y skipped=Z | files_uploaded=N chunks_embedded=M`.
-   - Exit with code `0` on success, non-zero on fatal error.
-2. Ensure `src/config.py` accepts `-e API_KEY=...` (as required by the Dockerfile spec) as well as provider-specific env vars, plus optional `VECTOR_STORE_ID` / `VECTOR_STORE_NAME`.
-3. Write a slim `Dockerfile` (`python:3.12-slim`) where `ENTRYPOINT ["python", "main.py"]`.
-4. Verify locally twice back-to-back:
-   - Run 1: `docker run --rm -e API_KEY=... <image>` → uploads initial set (`added=30+, updated=0, skipped=0`), exits `0`.
-   - Run 2: same command immediately after → `added=0, updated=0, skipped=30+`, exits `0`.
-
-### Phase 4: Daily Cloud Deployment & Logs (~1 hr) — *15 pts*
-1. Push repository to GitHub under a cryptic name (clean commit history, `.env` gitignored).
-2. Deploy the Dockerized job as a daily scheduled job (e.g., Render Cron Job, Railway Cron, Fly.io, or DigitalOcean App Platform Job) with `API_KEY` configured as a secret env var.
-3. Trigger a manual test run on the cloud platform and verify:
-   - Container runs once and exits `0`.
-   - Logs show `added`, `updated`, `skipped` counts.
-   - Capture the link to the daily job logs / last-run artifact for the README.
-
-### Phase 5: Bonus Tests & Concise README (~1.5 hrs) — *10 pts + 5 bonus*
-1. Expand `pytest` unit tests (`tests/test_sync.py`):
-   - Test delta detection (`added`, `updated`, `skipped` transitions and stale-file deletion) and chunk-count logging with mocked API calls.
-2. Write `README.md` strictly ≤ 1 page containing:
-   - Setup & environment variables (`.env.sample`).
-   - How to run locally (`python main.py`) and via Docker (`docker run -e API_KEY=...`).
-   - Brief chunking strategy explanation (why token size + overlap fits help-center articles).
-   - Link to daily job logs / last run artifact.
-   - Embedded screenshot of the assistant answering `"How do I add a YouTube video?"` with cited `Article URL:` lines.
-3. Final pre-submission check: no secrets in git history, repo name has no `"optisigns"`, `pytest` passes, Docker command exits `0`.
+### `Dockerfile` & `.github/workflows/daily-sync.yml`
+- `Dockerfile`: `python:3.12-slim`, `pip install --no-cache-dir -r requirements.txt`, copy `src/` and `main.py`, `ENTRYPOINT ["python", "main.py"]`.
+- `daily-sync.yml`: triggers on `schedule: cron: "0 2 * * *"` and `workflow_dispatch`; runs `docker build` + `docker run --rm -e API_KEY=${{ secrets.API_KEY }} ...`.
 
 ---
 
-## 5. Open Decisions Before Next Phases
+## 5. Execution Checklist
 
-1. AI Provider: Google Gemini (`aistudio.google.com` — free tier, File Search Store) or OpenAI (`platform.openai.com` — Vector Stores + Responses API)?
-2. Cloud Platform for Daily Cron: Which host do you already have an account on (e.g., Render, Railway, DigitalOcean, Fly.io, AWS/GCP)?
+### Phase 0: Warm-Up & Accounts (~30 min)
+- [ ] Sign up for a free `optisigns.com` trial and test OptiBot.
+- [ ] Create a free Gemini API key at `aistudio.google.com`.
+
+### Phase 1: Scrape ⇒ Markdown (~1.5 hrs) — 25 pts
+- [x] `src/scraper.py` + `tests/test_scraper.py`: `Scraper.fetch_articles(per_page=30)` fetches all 399 articles in memory (`RawArticle`).
+- [x] `src/normalizer.py` + `tests/test_normalizer.py`: `slugify`, `html_to_markdown`, `normalize_article` (4-line header + SHA-256 hash), `save_articles`. All 7 tests passing.
+
+### Phase 2: Gemini Vector Store Upload & Assistant (~2 hrs) — 20 pts
+- [ ] Add `google-genai` to `requirements.txt` and install in `.venv`.
+- [ ] Implement `src/vector_store.py` (~65 lines).
+- [ ] Configure the Assistant in Google AI Studio with the verbatim system prompt:
+  ```text
+  You are OptiBot, the customer-support bot for OptiSigns.com.
+  • Tone: helpful, factual, concise.
+  • Only answer using the uploaded docs.
+  • Max 5 bullet points; else link to the doc.
+  • Cite up to 3 "Article URL:" lines per reply.
+  ```
+- [ ] Attach the API-populated File Search Store, ask `"How do I add a YouTube video?"`, verify ≤ 5 concise bullets + `Article URL:` citations, and save screenshot to `docs/assistant_screenshot.png`.
+
+### Phase 3: Delta Sync Pipeline & Dockerization (~1.5 hrs) — 15 pts
+- [ ] Implement `main.py` (~50 lines), `.env.sample`, and `Dockerfile`.
+- [ ] Verify two back-to-back runs locally:
+  - Run 1: `docker run --rm -e API_KEY=... <image>` → `added>0, updated=0, skipped=0`, exits `0`.
+  - Run 2: same command → `added=0, updated=0, skipped=all`, exits `0`.
+
+### Phase 4: Daily GitHub Actions Job & Public Logs (~1 hr) — 15 pts
+- [ ] Push to a cryptically named public GitHub repo (no `"optisigns"`, `.env` gitignored).
+- [ ] Add `API_KEY` to GitHub repository Secrets and commit `.github/workflows/daily-sync.yml`.
+- [ ] Trigger a manual `workflow_dispatch` run, verify exit `0` and `added/updated/skipped` logs, and capture the public Actions run URL.
+
+### Phase 5: Bonus Tests & Concise README (~1 hr) — 10 pts + 5 bonus
+- [ ] Add `tests/test_sync.py` testing `added`, `updated` (delete + upload), and `skipped` with a mocked `VectorStore`.
+- [ ] Write `README.md` (≤ 1 page): setup, local + Docker run commands, chunking strategy (`500/50`), public GitHub Actions log link, and embedded assistant screenshot.
+- [ ] Final check: no secrets in git history, cryptic repo name, `pytest` green, Docker exits `0`.
+
+---
+
+## 6. Remaining Detail to Confirm Before Coding Phase 2
+
+- `MAX_ARTICLES` default on Run 1: upload all 399 articles (with simple backoff on Gemini free-tier 429s) or default to `50` (≥ 30, faster on free tier, ensuring the YouTube article is included)?
