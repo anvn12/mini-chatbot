@@ -1,0 +1,11 @@
+.git/
+.agents/
+.venv/
+.env
+.pytest_cache/
+__pycache__/
+data/
+docs/
+tests/
+*.pdf
+PLAN.md
