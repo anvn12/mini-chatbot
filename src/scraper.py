@@ -12,7 +12,15 @@ DEFAULT_PER_PAGE = 30
 
 @dataclass(frozen=True)
 class RawArticle:
-    """Raw article payload extracted from the API before normalization."""
+    """Raw article extracted from one JSON item in the API response (HTML untouched).
+
+    Fields:
+        id: Unique numeric article ID from the API (used later for delta sync).
+        title: Raw article title.
+        html_url: Public help-center URL (used for chatbot citations, not the .json API url).
+        updated_at: ISO timestamp of last update.
+        body: Untouched HTML string of the article content.
+    """
 
     id: int
     title: str
@@ -22,7 +30,7 @@ class RawArticle:
 
 
 class Scraper:
-    """Fetches raw help-center articles across paginated API responses."""
+    """Fetches raw help-center articles across all paginated API pages (in-memory only)."""
 
     def __init__(
         self,
@@ -32,10 +40,17 @@ class Scraper:
     ) -> None:
         self.api_url = api_url
         self.timeout = timeout
+        # Allow injecting a fake session in unit tests; otherwise reuse one HTTP connection pool.
         self.session = session or requests.Session()
 
     def fetch_articles(self, per_page: int = DEFAULT_PER_PAGE) -> list[RawArticle]:
-        """Fetch all articles across pages, requesting `per_page` items per API call."""
+        """Paginate through the API until `next_page` is None and return all published articles.
+
+        Input:
+            per_page: Number of articles requested per HTTP page (default 30).
+        Output:
+            list[RawArticle] of all non-draft articles with a non-empty HTML body.
+        """
         articles: list[RawArticle] = []
         next_url: str | None = self.api_url
         params: dict | None = {"per_page": per_page}
@@ -44,10 +59,12 @@ class Scraper:
             response = self.session.get(next_url, params=params, timeout=self.timeout)
             response.raise_for_status()
             data = response.json()
-            params = None  # next_page URL already includes page and per_page params.
+            # Only send `params` on page 1; `next_page` already embeds ?page=N&per_page=M.
+            params = None
 
             for item in data.get("articles", []):
                 body = item.get("body") or ""
+                # Skip unpublished drafts and blank placeholder articles.
                 if item.get("draft") or not body.strip():
                     continue
 
@@ -61,6 +78,7 @@ class Scraper:
                     )
                 )
 
+            # Move to the next page URL, or exit the loop when `next_page` is None.
             next_url = data.get("next_page")
 
         return articles
