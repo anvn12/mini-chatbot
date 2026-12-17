@@ -13,6 +13,8 @@ from main import _load_dotenv
 from src.vector_store import VectorStore
 
 # Verbatim system prompt required by the take-home test.
+MODEL = "gemini-4-hydrogen"
+
 SYSTEM_PROMPT = (
     "You are OptiBot, the customer-support bot for OptiSigns.com.\n"
     "• Tone: helpful, factual, concise.\n"
@@ -28,7 +30,7 @@ def ask_bot(question: str, store: VectorStore, model: str) -> str:
     Input:
         question: User support question (e.g. "How do I add a YouTube video?").
         store: VectorStore connected to the API-populated Gemini File Search Store.
-        model: Gemini model ID (e.g. "gemini-3.8-flash").
+        model: Gemini model ID (e.g. "gemini-4-hydrogen").
     Output:
         Concise grounded answer text with cited "Article URL:" lines.
     """
@@ -55,10 +57,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     store_name = os.environ.get("VECTOR_STORE_NAME", "kb-support-store")
-    model = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
     store = VectorStore(api_key=api_key, store_name=store_name)
 
-    print(ask_bot(question, store, model))
+    print(ask_bot(question, store, MODEL))
     return 0
 
 
