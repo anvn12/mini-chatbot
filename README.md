@@ -21,6 +21,7 @@ Screenshot:
    ```env
    API_KEY=your-gemini-api-key
    VECTOR_STORE_NAME=kb-support-store
+   MAX_ARTICLES=50 # remove this line if you want to sync all articles
    ```
 
 ## How to Run Locally
