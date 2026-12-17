@@ -1,7 +1,5 @@
 """Minimal API scraper for help-center articles (raw data only, in-memory)."""
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 
 import requests
